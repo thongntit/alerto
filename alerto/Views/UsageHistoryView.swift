@@ -4,14 +4,21 @@ import SwiftUI
 struct UsageHistoryView: View {
     @ObservedObject var usageManager: UsageManager
     @AppStorage(UsageHistoryStore.enabledKey) private var historyEnabled = true
-    @State private var selectedProvider: UsageProvider = .claude
+    @State private var preferredProvider: UsageProvider = .claude
+    @State private var selectedSection: UsageHistorySection = .tokens
+
+    private var selectedProvider: UsageProvider? {
+        let providers = usageManager.enabledProviders
+        return providers.contains(preferredProvider) ? preferredProvider : providers.first
+    }
 
     private var selectedUsage: ProviderUsage? {
-        usageManager.snapshot?.usage(for: selectedProvider)
+        selectedProvider.flatMap { usageManager.snapshot?.usage(for: $0) }
     }
 
     private var points: [UsageHistoryPoint] {
-        usageManager.history.flatMap { snapshot -> [UsageHistoryPoint] in
+        guard let selectedProvider else { return [] }
+        return usageManager.history.flatMap { snapshot -> [UsageHistoryPoint] in
             guard let usage = snapshot.usage(for: selectedProvider) else { return [] }
             return usage.limits.map { limit in
                 UsageHistoryPoint(
@@ -24,13 +31,45 @@ struct UsageHistoryView: View {
     }
 
     var body: some View {
+        VStack(spacing: 0) {
+            Picker("History", selection: $selectedSection) {
+                ForEach(UsageHistorySection.allCases) { section in
+                    Text(section.title).tag(section)
+                }
+            }
+            .pickerStyle(.segmented)
+            .frame(maxWidth: 300)
+            .padding(.top, 12)
+            .padding(.bottom, 8)
+
+            if selectedSection == .tokens {
+                TokenAnalyticsView(usageManager: usageManager)
+            } else {
+                quotaHistoryBody
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(NSColor.windowBackgroundColor))
+    }
+
+    private var quotaHistoryBody: some View {
+        ScrollView {
+            quotaHistoryContent
+        }
+    }
+
+    private var quotaHistoryContent: some View {
         VStack(alignment: .leading, spacing: 18) {
             header
 
             if let selectedUsage {
                 currentUsageSummary(selectedUsage)
-            } else {
+            } else if let selectedProvider {
                 Text("No current usage data for \(selectedProvider.displayName). Refresh from the menu bar to start tracking.")
+                    .font(.callout)
+                    .foregroundColor(.secondary)
+            } else {
+                Text("Enable a provider in Settings > Integrations > Usage Reports.")
                     .font(.callout)
                     .foregroundColor(.secondary)
             }
@@ -42,14 +81,16 @@ struct UsageHistoryView: View {
                     Text("Usage trend")
                         .font(.headline)
                     Spacer()
-                    if let date = usageManager.lastRefreshAt ?? usageManager.history.last?.generatedAt {
+                    if let date = points.last?.date {
                         Text("Updated \(date, style: .relative)")
                             .font(.caption)
                             .foregroundColor(.secondary)
                     }
                 }
 
-                if !historyEnabled {
+                if selectedProvider == nil {
+                    EmptyView()
+                } else if !historyEnabled {
                     Text("Local usage history is disabled. Enable it in Settings > Integrations to collect future snapshots.")
                         .font(.callout)
                         .foregroundColor(.secondary)
@@ -87,10 +128,9 @@ struct UsageHistoryView: View {
                             }
                         }
                     }
-                    .chartForegroundStyleScale([
-                        "Session": Color.blue,
-                        "Weekly": Color.purple
-                    ])
+                    .chartForegroundStyleScale(domain: Array(Set(points.map(\.window))).sorted()) { window in
+                        window == "Session" ? Color.blue : Color.purple
+                    }
                     .chartLegend(position: .top, alignment: .leading)
                     .frame(height: 245)
                 }
@@ -112,21 +152,26 @@ struct UsageHistoryView: View {
         .background(Color(NSColor.windowBackgroundColor))
         .toolbar {
             ToolbarItem(placement: .automatic) {
-                Picker("Provider", selection: $selectedProvider) {
-                    ForEach(UsageProvider.allCases) { provider in
-                        Text(provider.displayName).tag(provider)
+                if let selectedProvider {
+                    Picker("Provider", selection: Binding(
+                        get: { selectedProvider },
+                        set: { preferredProvider = $0 }
+                    )) {
+                        ForEach(usageManager.enabledProviders) { provider in
+                            Text(provider.displayName).tag(provider)
+                        }
                     }
+                    .pickerStyle(.menu)
                 }
-                .pickerStyle(.menu)
             }
         }
     }
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text("Usage History")
+            Text("Quota History")
                 .font(.title2.weight(.semibold))
-            Text("Quota utilization over the locally retained refresh history. Exact token counts are not provided by the usage endpoints.")
+            Text("Quota utilization over the locally retained refresh history.")
                 .font(.callout)
                 .foregroundColor(.secondary)
         }
@@ -159,6 +204,14 @@ struct UsageHistoryView: View {
             }
         }
     }
+}
+
+private enum UsageHistorySection: String, CaseIterable, Identifiable {
+    case tokens
+    case quota
+
+    var id: String { rawValue }
+    var title: String { self == .tokens ? "Token Usage" : "Quota History" }
 }
 
 private struct UsageHistoryPoint: Identifiable {

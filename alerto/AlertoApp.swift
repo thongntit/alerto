@@ -8,19 +8,6 @@ struct AlertoApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @StateObject private var notificationManager = NotificationManager.shared
     @StateObject private var usageManager = UsageManager.shared
-    @AppStorage(UsageProvider.claude.menuBarVisibilityKey)
-    private var showClaudeMenubarUsage = UsageDisplayPreferences.defaultValue(for: .claude)
-    @AppStorage(UsageProvider.codex.menuBarVisibilityKey)
-    private var showCodexMenubarUsage = UsageDisplayPreferences.defaultValue(for: .codex)
-
-    private var visibleUsageProviders: [UsageProvider] {
-        UsageProvider.allCases.filter { provider in
-            switch provider {
-            case .claude: return showClaudeMenubarUsage
-            case .codex: return showCodexMenubarUsage
-            }
-        }
-    }
 
     var body: some Scene {
         MenuBarExtra {
@@ -29,7 +16,7 @@ struct AlertoApp: App {
             if let image = MenuBarStatusRenderer.image(
                 iconName: notificationManager.menubarIcon,
                 snapshot: usageManager.snapshot,
-                visibleProviders: visibleUsageProviders
+                visibleProviders: usageManager.enabledProviders
             ) {
                 Image(nsImage: image)
             }
@@ -75,14 +62,14 @@ private struct MenuBarStatusContent: View {
         HStack(spacing: 5) {
             Image(systemName: iconName)
 
-            if !visibleProviders.isEmpty {
+            if !providersWithUsage.isEmpty {
                 VStack(alignment: .leading, spacing: -1) {
-                    ForEach(visibleProviders) { provider in
+                    ForEach(providersWithUsage) { provider in
                         usageRow(for: provider)
                     }
                 }
                 .font(.system(size: 9, weight: .medium, design: .monospaced))
-                .frame(width: 62, height: 20)
+                .frame(height: 20)
             }
         }
         .fixedSize(horizontal: true, vertical: true)
@@ -93,19 +80,32 @@ private struct MenuBarStatusContent: View {
 
     @ViewBuilder
     private func usageRow(for provider: UsageProvider) -> some View {
-        HStack(spacing: 3) {
-            let limits = snapshot?.usage(for: provider)?.limits ?? []
-            Text(percent(for: limits, label: "Session"))
-                .frame(width: 29, alignment: .trailing)
-            Text(percent(for: limits, label: "Weekly"))
-                .frame(width: 29, alignment: .trailing)
+        let limits = snapshot?.usage(for: provider)?.limits ?? []
+        let session = limits.first(where: { $0.label == "Session" })
+        let weekly = limits.first(where: { $0.label == "Weekly" })
+
+        if let session, let weekly {
+            HStack(spacing: 3) {
+                Text(percent(for: session)).frame(width: 29, alignment: .trailing)
+                Text(percent(for: weekly)).frame(width: 29, alignment: .trailing)
+            }
+        } else if let weekly {
+            Text(percent(for: weekly))
+        } else if let session {
+            Text("S \(percent(for: session))")
         }
-        .frame(width: 62, alignment: .leading)
     }
 
-    private func percent(for limits: [UsageLimit], label: String) -> String {
-        guard let limit = limits.first(where: { $0.label == label }) else { return "--" }
-        return "\(Int(limit.remainingPercent.rounded()))%"
+    private var providersWithUsage: [UsageProvider] {
+        visibleProviders.filter { provider in
+            snapshot?.usage(for: provider)?.limits.contains {
+                $0.label == "Session" || $0.label == "Weekly"
+            } == true
+        }
+    }
+
+    private func percent(for limit: UsageLimit) -> String {
+        "\(Int(limit.remainingPercent.rounded()))%"
     }
 }
 

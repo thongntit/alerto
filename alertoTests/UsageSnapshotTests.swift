@@ -52,30 +52,81 @@ final class UsageSnapshotTests: XCTestCase {
         XCTAssertEqual(usage.limits.first?.resetsAt, Date(timeIntervalSince1970: 1_120))
     }
 
+    func testMapsCodexEmbeddedResetCreditCount() throws {
+        let usage = try UsageResponseMapper.codex(data: Data(#"""
+        {
+          "rate_limit": {
+            "primary_window": { "used_percent": 20, "limit_window_seconds": 3600 }
+          },
+          "rate_limit_reset_credits": { "available_count": 2 }
+        }
+        """#.utf8))
+
+        XCTAssertEqual(usage.resetCredits?.count, 2)
+        XCTAssertEqual(usage.resetCredits?.expiries, [])
+    }
+
+    func testMapsOnlyFutureAvailableCodexResetCreditExpiriesInOrder() throws {
+        let now = Date(timeIntervalSince1970: 1_000)
+        let credits = try XCTUnwrap(UsageResponseMapper.codexResetCredits(data: Data(#"""
+        {
+          "available_count": 4,
+          "credits": [
+            { "expires_at": "1970-01-01T00:25:00Z", "status": "available" },
+            { "expires_at": "1970-01-01T00:30:00Z", "status": "used" },
+            { "expires_at": "1970-01-01T00:20:00Z" },
+            { "expires_at": "1970-01-01T00:10:00Z", "status": "available" },
+            { "expires_at": "1970-01-01T00:05:00Z", "status": "available" }
+          ]
+        }
+        """#.utf8), now: now))
+
+        XCTAssertEqual(credits.count, 4)
+        XCTAssertEqual(credits.expiries, [
+            Date(timeIntervalSince1970: 1_200),
+            Date(timeIntervalSince1970: 1_500)
+        ])
+    }
+
+    func testCodexResetCreditsAreExcludedFromUsageHistoryCoding() throws {
+        let usage = ProviderUsage(
+            provider: .codex,
+            plan: "Plus",
+            isStale: false,
+            limits: [UsageLimit(label: "Weekly", remainingPercent: 50, resetsAt: nil)],
+            resetCredits: CodexResetCredits(count: 2, expiries: [Date(timeIntervalSince1970: 1_500)])
+        )
+
+        let encoded = try JSONEncoder().encode(usage)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        XCTAssertNil(object["resetCredits"])
+        XCTAssertNil(try JSONDecoder().decode(ProviderUsage.self, from: encoded).resetCredits)
+    }
+
     func testRejectsMissingCodexLimits() {
         XCTAssertThrowsError(try UsageResponseMapper.codex(data: Data(#"{"rate_limit":{}}"#.utf8))) { error in
             XCTAssertEqual(error as? UsageFetchError, .invalidResponse(.codex))
         }
     }
 
-    func testMenuBarUsageCanBeConfiguredPerProvider() throws {
+    func testUsageReportsCanBeConfiguredPerProvider() throws {
         let suiteName = "UsageSnapshotTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         defaults.removePersistentDomain(forName: suiteName)
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         XCTAssertEqual(
-            UsageDisplayPreferences.visibleProviders(in: defaults),
+            UsageReportPreferences.enabledProviders(in: defaults),
             [.claude, .codex]
         )
 
-        defaults.set(false, forKey: UsageDisplayPreferences.key(for: .claude))
+        defaults.set(false, forKey: UsageReportPreferences.key(for: .claude))
         XCTAssertEqual(
-            UsageDisplayPreferences.visibleProviders(in: defaults),
+            UsageReportPreferences.enabledProviders(in: defaults),
             [.codex]
         )
 
-        defaults.set(false, forKey: UsageDisplayPreferences.key(for: .codex))
-        XCTAssertTrue(UsageDisplayPreferences.visibleProviders(in: defaults).isEmpty)
+        defaults.set(false, forKey: UsageReportPreferences.key(for: .codex))
+        XCTAssertTrue(UsageReportPreferences.enabledProviders(in: defaults).isEmpty)
     }
 }

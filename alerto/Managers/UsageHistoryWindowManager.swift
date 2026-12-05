@@ -32,7 +32,7 @@ final class UsageHistoryWindowManager {
             defer: false
         )
         window.contentViewController = hostingController
-        window.title = "Alerto Usage History"
+        window.title = "Alerto Token Usage"
         window.isReleasedWhenClosed = false
         window.level = .floating
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
