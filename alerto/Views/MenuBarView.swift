@@ -16,9 +16,10 @@ struct MenuBarView: View {
             
             Divider()
 
-            usageSummaryView
-
-            Divider()
+            if !usageManager.enabledProviders.isEmpty {
+                usageSummaryView
+                Divider()
+            }
             
             serverStatusView
             
@@ -106,6 +107,15 @@ struct MenuBarView: View {
                 Spacer()
 
                 Button {
+                    UsageHistoryWindowManager.shared.showHistory()
+                } label: {
+                    Image(systemName: "chart.xyaxis.line")
+                }
+                .buttonStyle(.plain)
+                .foregroundColor(.secondary)
+                .help("View token usage and quota history")
+
+                Button {
                     Task {
                         await usageManager.refresh(manual: true)
                     }
@@ -123,9 +133,9 @@ struct MenuBarView: View {
                 .help("Refresh remaining usage")
             }
 
-            if let snapshot = usageManager.snapshot {
-                ForEach(UsageProvider.allCases) { provider in
-                    if let providerUsage = snapshot.usage(for: provider) {
+            if usageManager.snapshot != nil || !usageManager.providerErrors.isEmpty {
+                ForEach(usageManager.enabledProviders) { provider in
+                    if let providerUsage = usageManager.snapshot?.usage(for: provider) {
                         ProviderUsageCard(
                             providerUsage: providerUsage,
                             errorMessage: providerUsage.isStale ? usageManager.providerErrors[provider] : nil,
@@ -139,21 +149,13 @@ struct MenuBarView: View {
                         )
                     }
                 }
-            } else if usageManager.providerErrors.isEmpty {
+            } else {
                 HStack(spacing: 8) {
                     ProgressView()
                         .controlSize(.small)
                     Text("Checking remaining usage…")
                         .font(.system(size: 11))
                         .foregroundColor(.secondary)
-                }
-            } else {
-                ForEach(UsageProvider.allCases) { provider in
-                    ProviderUsageUnavailableCard(
-                        provider: provider,
-                        message: usageManager.providerErrors[provider] ?? "No live limits reported",
-                        action: reauthenticationAction(for: provider)
-                    )
                 }
             }
         }
@@ -359,6 +361,25 @@ private struct ProviderUsageCard: View {
                 }
             }
 
+            if let resetCredits = providerUsage.resetCredits {
+                Divider()
+                HStack {
+                    Text("Reset credits")
+                        .foregroundColor(.secondary)
+                    Spacer()
+                    Text("\(resetCredits.count) available")
+                        .fontWeight(.medium)
+                }
+                .font(.system(size: 11))
+
+                ForEach(resetCredits.expiries.indices, id: \.self) { index in
+                    let expiry = resetCredits.expiries[index]
+                    Text("Expires \(expiry.formatted(date: .abbreviated, time: .shortened))")
+                        .font(.system(size: 10))
+                        .foregroundColor(.secondary)
+                }
+            }
+
             if let errorMessage {
                 Text(errorMessage)
                     .font(.system(size: 11))
@@ -394,8 +415,13 @@ private struct UsageLimitRow: View {
                     .font(.system(size: 11))
                     .foregroundColor(.secondary)
                 Spacer()
-                Text(limit.formattedRemaining)
-                    .font(.system(size: 11, weight: .medium))
+                VStack(alignment: .trailing, spacing: 1) {
+                    Text(limit.formattedUsed)
+                        .font(.system(size: 11, weight: .medium))
+                    Text(limit.formattedRemaining)
+                        .font(.system(size: 10))
+                        .foregroundColor(.secondary)
+                }
             }
 
             ProgressView(value: limit.remainingPercent, total: 100)

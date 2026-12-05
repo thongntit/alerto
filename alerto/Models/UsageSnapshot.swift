@@ -1,6 +1,6 @@
 import Foundation
 
-enum UsageProvider: String, CaseIterable, Identifiable, Hashable {
+enum UsageProvider: String, CaseIterable, Codable, Identifiable, Hashable {
     case claude
     case codex
 
@@ -29,7 +29,35 @@ enum UsageProvider: String, CaseIterable, Identifiable, Hashable {
     }
 }
 
-struct UsageSnapshot: Equatable {
+enum UsageReportPreferences {
+    static let legacyKey = "showMenubarUsage"
+
+    static func key(for provider: UsageProvider) -> String {
+        // Keep the existing provider preferences when upgrading.
+        "showMenubarUsage.\(provider.rawValue)"
+    }
+
+    static func isEnabled(
+        for provider: UsageProvider,
+        in defaults: UserDefaults = .standard
+    ) -> Bool {
+        if defaults.object(forKey: key(for: provider)) != nil {
+            return defaults.bool(forKey: key(for: provider))
+        }
+        if defaults.object(forKey: legacyKey) != nil {
+            return defaults.bool(forKey: legacyKey)
+        }
+        return true
+    }
+
+    static func enabledProviders(
+        in defaults: UserDefaults = .standard
+    ) -> [UsageProvider] {
+        UsageProvider.allCases.filter { isEnabled(for: $0, in: defaults) }
+    }
+}
+
+struct UsageSnapshot: Codable, Equatable {
     let generatedAt: Date
     var providers: [ProviderUsage]
 
@@ -51,21 +79,42 @@ struct UsageSnapshot: Equatable {
     }
 }
 
-struct ProviderUsage: Identifiable, Equatable {
+struct ProviderUsage: Codable, Identifiable, Equatable {
     let provider: UsageProvider
     let plan: String?
     var isStale: Bool
     let limits: [UsageLimit]
+    var resetCredits: CodexResetCredits? = nil
 
     var id: String { provider.rawValue }
+
+    // Reset credits belong to the live report. Local history stores quota windows.
+    private enum CodingKeys: String, CodingKey {
+        case provider, plan, isStale, limits
+    }
 }
 
-struct UsageLimit: Identifiable, Equatable {
+struct CodexResetCredits: Equatable {
+    let count: Int
+    let expiries: [Date]
+}
+
+struct UsageLimit: Codable, Identifiable, Equatable {
     let label: String
     let remainingPercent: Double
     let resetsAt: Date?
 
     var id: String { label }
+
+    /// Provider-reported quota utilization. The APIs expose percentages rather than
+    /// absolute prompt/output token counts, so this is intentionally labeled as usage.
+    var usedPercent: Double {
+        min(100, max(0, 100 - remainingPercent))
+    }
+
+    var formattedUsed: String {
+        "\(Int(usedPercent.rounded()))% used"
+    }
 
     var formattedRemaining: String {
         "\(Int(remainingPercent.rounded()))% left"
@@ -141,8 +190,30 @@ enum UsageResponseMapper {
             provider: .codex,
             plan: formattedPlan(body["plan_type"] as? String),
             isStale: false,
-            limits: limits
+            limits: limits,
+            resetCredits: codexResetCredits(body: body["rate_limit_reset_credits"] as? [String: Any], now: now)
         )
+    }
+
+    static func codexResetCredits(data: Data, now: Date = Date()) throws -> CodexResetCredits? {
+        try codexResetCredits(body: jsonObject(data), now: now)
+    }
+
+    private static func codexResetCredits(body: [String: Any]?, now: Date) -> CodexResetCredits? {
+        guard let body,
+              let value = number(body["available_count"]),
+              let count = Int(exactly: value), count >= 0 else { return nil }
+        guard count > 0 else { return CodexResetCredits(count: 0, expiries: []) }
+
+        let credits = body["credits"] as? [[String: Any]] ?? []
+        let expiries = credits.compactMap { credit -> Date? in
+            let status = credit["status"] as? String
+            guard status == nil || status == "available",
+                  let rawExpiry = credit["expires_at"] as? String,
+                  let expiry = ISO8601DateParser.date(from: rawExpiry), expiry > now else { return nil }
+            return expiry
+        }
+        return CodexResetCredits(count: count, expiries: expiries.sorted())
     }
 
     private enum WindowKind {
