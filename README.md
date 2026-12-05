@@ -22,6 +22,8 @@ A macOS menu bar application that displays intelligent notifications from Claude
 
 Download the latest release from the [Releases page](https://github.com/thongntit/alerto/releases) and install the DMG.
 
+For development builds, open [macOS CI](https://github.com/thongntit/alerto/actions/workflows/macos-ci.yml) in GitHub Actions. Pull requests to `dev` or `main` run the Xcode tests on a hosted Mac and upload a Debug app and XCTest results. Use **Run workflow** to build and test a branch on demand.
+
 ## Usage
 
 ### HTTP API

@@ -1,0 +1,59 @@
+name: macOS CI
+
+on:
+  pull_request:
+    branches: [dev, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Build and test Alerto
+    runs-on: macos-latest
+    timeout-minutes: 25
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Build and run tests
+        run: |
+          mkdir -p build/ci
+          xcodebuild test \
+            -project alerto.xcodeproj \
+            -scheme Alerto \
+            -configuration Debug \
+            -destination 'platform=macOS' \
+            -derivedDataPath build/ci \
+            -resultBundlePath build/ci/Alerto.xcresult \
+            -parallel-testing-enabled NO
+
+      - name: Upload XCTest results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: Alerto-xcresult
+          path: build/ci/Alerto.xcresult
+          if-no-files-found: ignore
+
+      - name: Package the Debug app
+        run: ditto -c -k --keepParent build/ci/Build/Products/Debug/Alerto.app build/ci/Alerto-Debug.zip
+
+      - name: Upload the Debug app
+        uses: actions/upload-artifact@v7
+        with:
+          name: Alerto-Debug-${{ runner.arch }}
+          path: build/ci/Alerto-Debug.zip
+          if-no-files-found: error
