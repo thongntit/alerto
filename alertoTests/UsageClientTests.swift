@@ -23,6 +23,100 @@ final class UsageClientTests: XCTestCase {
         configurationDirectory = nil
     }
 
+    @MainActor
+    func testUsageRefreshOnlyChecksEnabledProviders() async throws {
+        let suiteName = "AlertoUsageClientTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        defaults.set(false, forKey: UsageReportPreferences.key(for: .claude))
+
+        try writeCredentialFile(accessToken: "claude-test-token", refreshToken: nil)
+        try writeCodexCredentialFile()
+        MockURLProtocol.enqueue([
+            .init(statusCode: 200, body: #"{"rate_limit":{"primary_window":{"used_percent":63,"limit_window_seconds":604800}},"rate_limit_reset_credits":{"available_count":0}}"#)
+        ])
+
+        let keychainCalls = KeychainCallRecorder()
+        let client = makeClient { service, allowPrompt in
+            keychainCalls.record(service: service, allowPrompt: allowPrompt)
+            return nil
+        }
+        let usageManager = UsageManager(client: client, defaults: defaults)
+        await usageManager.refresh(manual: true)
+
+        XCTAssertEqual(usageManager.snapshot?.providers.map(\.provider), [.codex])
+        XCTAssertEqual(usageManager.snapshot?.usage(for: .codex)?.limits.map(\.label), ["Weekly"])
+        XCTAssertEqual(usageManager.history.last?.providers.map(\.provider), [.codex])
+        XCTAssertTrue(usageManager.providerErrors.isEmpty)
+
+        usageManager.setUsageEnabled(false, for: .codex)
+        await usageManager.refresh(manual: true)
+        XCTAssertNil(usageManager.snapshot)
+        XCTAssertTrue(UsageReportPreferences.enabledProviders(in: defaults).isEmpty)
+        XCTAssertTrue(keychainCalls.services.isEmpty)
+        XCTAssertEqual(MockURLProtocol.requests.map { $0.url?.host }, ["chatgpt.com"])
+    }
+
+    func testCodexResetCreditsEndpointOverridesEmbeddedCount() async throws {
+        try writeCodexCredentialFile()
+        let expiry = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded() + 3600)
+        MockURLProtocol.enqueue([
+            .init(statusCode: 200, body: codexUsageBody(embeddedCount: 2)),
+            .init(statusCode: 200, body: #"{"available_count":5,"credits":[{"expires_at":"\#(expiry.formatted(.iso8601))"}]}"#)
+        ])
+
+        let usage = try await makeClient { _, _ in nil }.fetchCodex()
+
+        XCTAssertEqual(usage.limits.map(\.label), ["Weekly"])
+        XCTAssertEqual(usage.resetCredits?.count, 5)
+        XCTAssertEqual(usage.resetCredits?.expiries, [expiry])
+        XCTAssertEqual(MockURLProtocol.requests.map { $0.url?.absoluteString }, [
+            "https://chatgpt.com/backend-api/wham/usage",
+            "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits"
+        ])
+        XCTAssertTrue(MockURLProtocol.requests.allSatisfy { $0.httpMethod == "GET" })
+    }
+
+    func testCodexResetCreditsFailurePreservesUsageAndEmbeddedCount() async throws {
+        try writeCodexCredentialFile()
+        MockURLProtocol.enqueue([
+            .init(statusCode: 200, body: codexUsageBody(embeddedCount: 3)),
+            .init(statusCode: 503, body: #"{"error":"unavailable"}"#)
+        ])
+
+        let usage = try await makeClient { _, _ in nil }.fetchCodex()
+
+        XCTAssertEqual(usage.limits.map(\.label), ["Weekly"])
+        XCTAssertEqual(usage.resetCredits?.count, 3)
+        XCTAssertEqual(usage.resetCredits?.expiries, [])
+        XCTAssertEqual(MockURLProtocol.requests.count, 2)
+    }
+
+    func testCodexResetCreditsRequestIsSkippedWhenEmbeddedCountIsZero() async throws {
+        try writeCodexCredentialFile()
+        MockURLProtocol.enqueue([
+            .init(statusCode: 200, body: codexUsageBody(embeddedCount: 0))
+        ])
+
+        let usage = try await makeClient { _, _ in nil }.fetchCodex()
+
+        XCTAssertEqual(usage.resetCredits?.count, 0)
+        XCTAssertEqual(MockURLProtocol.requests.map { $0.url?.path }, ["/backend-api/wham/usage"])
+    }
+
+    func testCodexResetCreditsRequestRunsWhenEmbeddedCountIsMissing() async throws {
+        try writeCodexCredentialFile()
+        MockURLProtocol.enqueue([
+            .init(statusCode: 200, body: codexUsageBody(embeddedCount: nil)),
+            .init(statusCode: 200, body: #"{"available_count":1,"credits":[]}"#)
+        ])
+
+        let usage = try await makeClient { _, _ in nil }.fetchCodex()
+
+        XCTAssertEqual(usage.resetCredits?.count, 1)
+        XCTAssertEqual(MockURLProtocol.requests.count, 2)
+    }
+
     func testManualRefreshImportsKeychainWhenRefreshTokenIsRevoked() async throws {
         try writeCredentialFile(accessToken: "revoked-access", refreshToken: "revoked-refresh")
 
@@ -147,7 +241,10 @@ final class UsageClientTests: XCTestCase {
         return UsageClient(
             session: URLSession(configuration: configuration),
             fileManager: .default,
-            environment: ["CLAUDE_CONFIG_DIR": configurationDirectory.path],
+            environment: [
+                "CLAUDE_CONFIG_DIR": configurationDirectory.path,
+                "CODEX_HOME": configurationDirectory.path
+            ],
             keychainDataProvider: keychainDataProvider
         )
     }
@@ -164,6 +261,17 @@ final class UsageClientTests: XCTestCase {
             to: configurationDirectory.appendingPathComponent(".credentials.json"),
             options: .atomic
         )
+    }
+
+    private func writeCodexCredentialFile() throws {
+        let credentials = Data(#"{"tokens":{"access_token":"codex-test-token"}}"#.utf8)
+        try credentials.write(to: configurationDirectory.appendingPathComponent("auth.json"))
+    }
+
+    private func codexUsageBody(embeddedCount: Int?) -> String {
+        let count = embeddedCount.map { #""rate_limit_reset_credits":{"available_count":\#($0)}"# }
+            ?? #""rate_limit_reset_credits":{}"#
+        return #"{"plan_type":"plus","rate_limit":{"primary_window":{"used_percent":63,"limit_window_seconds":604800}},\#(count)}"#
     }
 }
 
@@ -217,11 +325,11 @@ private final class MockURLProtocol: URLProtocol {
     override func startLoading() {
         let stub: Stub?
         Self.lock.lock()
+        Self.requests.append(request)
         if Self.stubs.isEmpty {
             stub = nil
         } else {
             stub = Self.stubs.removeFirst()
-            Self.requests.append(request)
         }
         Self.lock.unlock()
 

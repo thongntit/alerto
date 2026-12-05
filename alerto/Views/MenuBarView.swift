@@ -16,9 +16,10 @@ struct MenuBarView: View {
             
             Divider()
 
-            usageSummaryView
-
-            Divider()
+            if !usageManager.enabledProviders.isEmpty {
+                usageSummaryView
+                Divider()
+            }
             
             serverStatusView
             
@@ -112,7 +113,7 @@ struct MenuBarView: View {
                 }
                 .buttonStyle(.plain)
                 .foregroundColor(.secondary)
-                .help("View usage history")
+                .help("View token usage and quota history")
 
                 Button {
                     Task {
@@ -132,9 +133,9 @@ struct MenuBarView: View {
                 .help("Refresh remaining usage")
             }
 
-            if let snapshot = usageManager.snapshot {
-                ForEach(UsageProvider.allCases) { provider in
-                    if let providerUsage = snapshot.usage(for: provider) {
+            if usageManager.snapshot != nil || !usageManager.providerErrors.isEmpty {
+                ForEach(usageManager.enabledProviders) { provider in
+                    if let providerUsage = usageManager.snapshot?.usage(for: provider) {
                         ProviderUsageCard(
                             providerUsage: providerUsage,
                             errorMessage: providerUsage.isStale ? usageManager.providerErrors[provider] : nil,
@@ -148,21 +149,13 @@ struct MenuBarView: View {
                         )
                     }
                 }
-            } else if usageManager.providerErrors.isEmpty {
+            } else {
                 HStack(spacing: 8) {
                     ProgressView()
                         .controlSize(.small)
                     Text("Checking remaining usage…")
                         .font(.system(size: 11))
                         .foregroundColor(.secondary)
-                }
-            } else {
-                ForEach(UsageProvider.allCases) { provider in
-                    ProviderUsageUnavailableCard(
-                        provider: provider,
-                        message: usageManager.providerErrors[provider] ?? "No live limits reported",
-                        action: reauthenticationAction(for: provider)
-                    )
                 }
             }
         }
@@ -365,6 +358,25 @@ private struct ProviderUsageCard: View {
             } else {
                 ForEach(providerUsage.limits) { limit in
                     UsageLimitRow(limit: limit, tint: tint)
+                }
+            }
+
+            if let resetCredits = providerUsage.resetCredits {
+                Divider()
+                HStack {
+                    Text("Reset credits")
+                        .foregroundColor(.secondary)
+                    Spacer()
+                    Text("\(resetCredits.count) available")
+                        .fontWeight(.medium)
+                }
+                .font(.system(size: 11))
+
+                ForEach(resetCredits.expiries.indices, id: \.self) { index in
+                    let expiry = resetCredits.expiries[index]
+                    Text("Expires \(expiry.formatted(date: .abbreviated, time: .shortened))")
+                        .font(.system(size: 10))
+                        .foregroundColor(.secondary)
                 }
             }
 

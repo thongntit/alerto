@@ -119,7 +119,7 @@ struct UsageClient {
     }
 
     func fetchCodex() async throws -> ProviderUsage {
-        var credentials = try LocalCredentialReader(fileManager: fileManager).codexCredentials()
+        var credentials = try LocalCredentialReader(fileManager: fileManager, environment: environment).codexCredentials()
         do {
             return try await fetchCodex(credentials: credentials)
         } catch UsageFetchError.invalidToken(.codex) {
@@ -138,9 +138,20 @@ struct UsageClient {
         if let accountID = credentials.accountID, !accountID.isEmpty {
             request.setValue(accountID, forHTTPHeaderField: "ChatGPT-Account-Id")
         }
-        return try await execute(request, provider: .codex) { data in
+        var usage = try await execute(request, provider: .codex) { data in
             try UsageResponseMapper.codex(data: data)
         }
+        guard usage.resetCredits?.count != 0 else { return usage }
+
+        try Task.checkCancellation()
+        request.url = URL(string: "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits")!
+        request.timeoutInterval = 5
+        let detailedCredits = try? await execute(request, provider: .codex) { data in
+            try UsageResponseMapper.codexResetCredits(data: data)
+        }
+        try Task.checkCancellation()
+        usage.resetCredits = detailedCredits ?? usage.resetCredits
+        return usage
     }
 
     private func refreshCodex(_ credentials: CodexCredentials, refreshToken: String) async throws -> CodexCredentials {
@@ -177,11 +188,11 @@ struct UsageClient {
         return updated
     }
 
-    private func execute(
+    private func execute<Output>(
         _ request: URLRequest,
         provider: UsageProvider,
-        mapper: (Data) throws -> ProviderUsage
-    ) async throws -> ProviderUsage {
+        mapper: (Data) throws -> Output
+    ) async throws -> Output {
         do {
             let (data, response) = try await session.data(for: request)
             guard let response = response as? HTTPURLResponse else {
@@ -332,7 +343,6 @@ struct LocalCredentialReader {
     }
 
     fileprivate func codexCredentials() throws -> CodexCredentials {
-        let environment = ProcessInfo.processInfo.environment
         let homes: [URL]
         if let configuredHome = environment["CODEX_HOME"], !configuredHome.isEmpty {
             homes = [URL(fileURLWithPath: configuredHome)]

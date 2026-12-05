@@ -32,7 +32,7 @@ struct MultiAgentIntegrationsSettingsView: View {
                     .padding(.vertical, 2)
                 }
 
-                UsageVisibilitySettings()
+                UsageReportSettings()
 
                 ForEach(CodingAgent.allCases) { agent in
                     AgentIntegrationCard(
@@ -58,47 +58,42 @@ struct MultiAgentIntegrationsSettingsView: View {
     }
 }
 
-struct UsageVisibilitySettings: View {
-    @AppStorage(UsageProvider.claude.menuBarVisibilityKey)
-    private var showClaudeUsage = UsageDisplayPreferences.defaultValue(for: .claude)
-    @AppStorage(UsageProvider.codex.menuBarVisibilityKey)
-    private var showCodexUsage = UsageDisplayPreferences.defaultValue(for: .codex)
+struct UsageReportSettings: View {
+    @StateObject private var usageManager = UsageManager.shared
     @AppStorage(UsageHistoryStore.enabledKey)
     private var usageHistoryEnabled = true
 
     var body: some View {
-        GroupBox("Usage in menu bar") {
+        GroupBox("Usage Reports") {
             VStack(alignment: .leading, spacing: 10) {
-                Text("Choose which providers show session and weekly percentages beside the bell.")
+                Text("Choose which providers Alerto checks for usage and shows in the menu bar and Usage History.")
                     .font(.caption)
                     .foregroundColor(.secondary)
 
-                Toggle(isOn: $showClaudeUsage) {
-                    HStack(spacing: 8) {
-                        ProviderIconView(provider: .claude, size: 18)
-                            .frame(width: 22, height: 22)
-                        Text(UsageProvider.claude.displayName)
+                ForEach(UsageProvider.allCases) { provider in
+                    Toggle(isOn: Binding(
+                        get: { usageManager.enabledProviders.contains(provider) },
+                        set: { usageManager.setUsageEnabled($0, for: provider) }
+                    )) {
+                        HStack(spacing: 8) {
+                            ProviderIconView(provider: provider, size: 18)
+                                .frame(width: 22, height: 22)
+                            Text(provider.displayName)
+                        }
                     }
-                }
-
-                Toggle(isOn: $showCodexUsage) {
-                    HStack(spacing: 8) {
-                        ProviderIconView(provider: .codex, size: 18)
-                            .frame(width: 22, height: 22)
-                        Text(UsageProvider.codex.displayName)
-                    }
+                    .toggleStyle(.switch)
                 }
 
                 Divider()
 
-                Toggle("Store local usage history", isOn: $usageHistoryEnabled)
+                Toggle("Store local quota history", isOn: $usageHistoryEnabled)
                     .onChange(of: usageHistoryEnabled) { _, enabled in
                         if !enabled {
-                            UsageManager.shared.clearUsageHistory()
+                            usageManager.clearUsageHistory()
                         }
                     }
 
-                Text("Keeps provider-reported percentages and reset times on this Mac for the Usage History chart. No prompts, responses, or credentials are stored.")
+                Text("Keeps provider-reported percentages and reset times for the Quota History chart.")
                     .font(.caption)
                     .foregroundColor(.secondary)
             }

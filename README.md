@@ -76,6 +76,8 @@ Alerto can show your remaining Claude Code and Codex Session/Weekly quotas at th
 
 The app checks at launch and every five minutes. The manual refresh button is coalesced for 30 seconds to avoid accidental repeated requests. Keychain bootstrap is manual-only so an automatic poll cannot repeatedly trigger macOS authorization prompts. If neither the cache nor the Keychain has a usable Claude credential, Alerto reports an invalid or unavailable token.
 
+Open the chart button in Alerto’s menu for **Token Usage**. With the [Tokscale CLI](https://github.com/junhoyeo/tokscale#installation) installed, Alerto reads its offline report to show recorded daily tokens and model totals from this Mac. The **Quota History** tab shows the provider-reported usage percentages.
+
 ## Configuration
 
 The application supports several configurable options available in the Settings panel:

@@ -13,11 +13,6 @@ enum UsageProvider: String, CaseIterable, Codable, Identifiable, Hashable {
         }
     }
 
-    /// Provider-specific menu-bar visibility keys.
-    var menuBarVisibilityKey: String {
-        "showMenubarUsage.\(rawValue)"
-    }
-
     /// Provider brand colors mirrored from OpenUsage's TotalSpendPalette.
     var brandColorHex: String {
         switch self {
@@ -34,14 +29,15 @@ enum UsageProvider: String, CaseIterable, Codable, Identifiable, Hashable {
     }
 }
 
-enum UsageDisplayPreferences {
+enum UsageReportPreferences {
     static let legacyKey = "showMenubarUsage"
 
     static func key(for provider: UsageProvider) -> String {
-        provider.menuBarVisibilityKey
+        // Keep the existing provider preferences when upgrading.
+        "showMenubarUsage.\(provider.rawValue)"
     }
 
-    static func defaultValue(
+    static func isEnabled(
         for provider: UsageProvider,
         in defaults: UserDefaults = .standard
     ) -> Bool {
@@ -54,10 +50,10 @@ enum UsageDisplayPreferences {
         return true
     }
 
-    static func visibleProviders(
+    static func enabledProviders(
         in defaults: UserDefaults = .standard
     ) -> [UsageProvider] {
-        UsageProvider.allCases.filter { defaultValue(for: $0, in: defaults) }
+        UsageProvider.allCases.filter { isEnabled(for: $0, in: defaults) }
     }
 }
 
@@ -88,8 +84,19 @@ struct ProviderUsage: Codable, Identifiable, Equatable {
     let plan: String?
     var isStale: Bool
     let limits: [UsageLimit]
+    var resetCredits: CodexResetCredits? = nil
 
     var id: String { provider.rawValue }
+
+    // Reset credits belong to the live report. Local history stores quota windows.
+    private enum CodingKeys: String, CodingKey {
+        case provider, plan, isStale, limits
+    }
+}
+
+struct CodexResetCredits: Equatable {
+    let count: Int
+    let expiries: [Date]
 }
 
 struct UsageLimit: Codable, Identifiable, Equatable {
@@ -183,8 +190,30 @@ enum UsageResponseMapper {
             provider: .codex,
             plan: formattedPlan(body["plan_type"] as? String),
             isStale: false,
-            limits: limits
+            limits: limits,
+            resetCredits: codexResetCredits(body: body["rate_limit_reset_credits"] as? [String: Any], now: now)
         )
+    }
+
+    static func codexResetCredits(data: Data, now: Date = Date()) throws -> CodexResetCredits? {
+        try codexResetCredits(body: jsonObject(data), now: now)
+    }
+
+    private static func codexResetCredits(body: [String: Any]?, now: Date) -> CodexResetCredits? {
+        guard let body,
+              let value = number(body["available_count"]),
+              let count = Int(exactly: value), count >= 0 else { return nil }
+        guard count > 0 else { return CodexResetCredits(count: 0, expiries: []) }
+
+        let credits = body["credits"] as? [[String: Any]] ?? []
+        let expiries = credits.compactMap { credit -> Date? in
+            let status = credit["status"] as? String
+            guard status == nil || status == "available",
+                  let rawExpiry = credit["expires_at"] as? String,
+                  let expiry = ISO8601DateParser.date(from: rawExpiry), expiry > now else { return nil }
+            return expiry
+        }
+        return CodexResetCredits(count: count, expiries: expiries.sorted())
     }
 
     private enum WindowKind {

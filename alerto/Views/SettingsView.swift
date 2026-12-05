@@ -325,7 +325,7 @@ struct IntegrationsSettingsView: View {
                     .font(.title2)
                     .fontWeight(.semibold)
 
-                UsageVisibilitySettings()
+                UsageReportSettings()
 
                 ClaudeCodeIntegrationView(port: serverManager.port)
 
