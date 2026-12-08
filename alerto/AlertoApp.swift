@@ -26,7 +26,7 @@ struct AlertoApp: App {
 }
 
 @MainActor
-private enum MenuBarStatusRenderer {
+enum MenuBarStatusRenderer {
     static func image(
         iconName: String,
         snapshot: UsageSnapshot?,
@@ -59,13 +59,24 @@ private struct MenuBarStatusContent: View {
     let visibleProviders: [UsageProvider]
 
     var body: some View {
+        let rows = usageRows
+        let showsSession = rows.contains { $0.session != nil }
+        let showsWeekly = rows.contains { $0.weekly != nil }
+
         HStack(spacing: 5) {
             Image(systemName: iconName)
 
-            if !providersWithUsage.isEmpty {
-                VStack(alignment: .leading, spacing: -1) {
-                    ForEach(providersWithUsage) { provider in
-                        usageRow(for: provider)
+            if !rows.isEmpty {
+                Grid(alignment: .trailing, horizontalSpacing: 3, verticalSpacing: -1) {
+                    ForEach(rows) { row in
+                        GridRow {
+                            if showsSession {
+                                usageCell(row.session, prefix: showsWeekly ? "" : "S ")
+                            }
+                            if showsWeekly {
+                                usageCell(row.weekly)
+                            }
+                        }
                     }
                 }
                 .font(.system(size: 9, weight: .medium, design: .monospaced))
@@ -79,33 +90,28 @@ private struct MenuBarStatusContent: View {
     }
 
     @ViewBuilder
-    private func usageRow(for provider: UsageProvider) -> some View {
-        let limits = snapshot?.usage(for: provider)?.limits ?? []
-        let session = limits.first(where: { $0.label == "Session" })
-        let weekly = limits.first(where: { $0.label == "Weekly" })
-
-        if let session, let weekly {
-            HStack(spacing: 3) {
-                Text(percent(for: session)).frame(width: 29, alignment: .trailing)
-                Text(percent(for: weekly)).frame(width: 29, alignment: .trailing)
-            }
-        } else if let weekly {
-            Text(percent(for: weekly))
-        } else if let session {
-            Text("S \(percent(for: session))")
+    private func usageCell(_ limit: UsageLimit?, prefix: String = "") -> some View {
+        if let limit {
+            Text(verbatim: "\(prefix)\(Int(limit.remainingPercent.rounded()))%")
+        } else {
+            Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
         }
     }
 
-    private var providersWithUsage: [UsageProvider] {
-        visibleProviders.filter { provider in
-            snapshot?.usage(for: provider)?.limits.contains {
-                $0.label == "Session" || $0.label == "Weekly"
-            } == true
+    private var usageRows: [UsageRow] {
+        visibleProviders.compactMap { provider in
+            let limits = snapshot?.usage(for: provider)?.limits ?? []
+            let session = limits.first { $0.label == "Session" }
+            let weekly = limits.first { $0.label == "Weekly" }
+            guard session != nil || weekly != nil else { return nil }
+            return UsageRow(id: provider, session: session, weekly: weekly)
         }
     }
 
-    private func percent(for limit: UsageLimit) -> String {
-        "\(Int(limit.remainingPercent.rounded()))%"
+    private struct UsageRow: Identifiable {
+        let id: UsageProvider
+        let session: UsageLimit?
+        let weekly: UsageLimit?
     }
 }
 
