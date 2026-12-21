@@ -211,6 +211,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         URLSchemeHandler.shared.registerHandler()
         NotificationOverlayManager.shared.setup()
         SystemNotificationService.shared.registerDelegate()
+        FocusSessionTracker.shared.observeClock()
 
         // Start the direct quota fetch at launch so the menu is populated when opened.
         Task { @MainActor in

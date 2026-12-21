@@ -79,6 +79,24 @@ struct UsageSnapshot: Codable, Equatable {
     }
 }
 
+enum WeeklyResetWindowTransition {
+    static func confirmsBoundary(
+        beforeSampleAt: Date,
+        beforeResetAt: Date,
+        afterSampleAt: Date,
+        afterResetAt: Date,
+        now: Date
+    ) -> Bool {
+        beforeResetAt > beforeSampleAt &&
+            afterSampleAt <= now &&
+            beforeResetAt <= now &&
+            afterSampleAt > beforeSampleAt &&
+            afterSampleAt >= beforeResetAt &&
+            afterResetAt > afterSampleAt &&
+            afterResetAt.timeIntervalSince(beforeResetAt) > 60
+    }
+}
+
 struct ProviderUsage: Codable, Identifiable, Equatable {
     let provider: UsageProvider
     let plan: String?
