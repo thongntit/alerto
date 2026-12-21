@@ -4,6 +4,7 @@ struct MenuBarView: View {
     @StateObject private var notificationManager = NotificationManager.shared
     @StateObject private var serverManager = HTTPServerManager.shared
     @StateObject private var usageManager = UsageManager.shared
+    @StateObject private var focusSessionTracker = FocusSessionTracker.shared
     
     @State private var isClearAllHovered = false
     @State private var isSettingsHovered = false
@@ -16,27 +17,35 @@ struct MenuBarView: View {
             
             Divider()
 
-            if !usageManager.enabledProviders.isEmpty {
-                usageSummaryView
-                Divider()
+            ScrollView {
+                VStack(spacing: 0) {
+                    if !usageManager.enabledProviders.isEmpty {
+                        usageSummaryView
+                        Divider()
+                    }
+
+                    serverStatusView
+
+                    Divider()
+
+                    focusSessionView
+
+                    Divider()
+
+                    if notificationManager.notifications.isEmpty {
+                        emptyStateView
+                    } else {
+                        notificationsListView
+                    }
+                }
             }
-            
-            serverStatusView
-            
-            Divider()
-            
-            if notificationManager.notifications.isEmpty {
-                emptyStateView
-            } else {
-                notificationsListView
-            }
+            .frame(maxHeight: .infinity)
             
             Divider()
             
             footerView
         }
         .frame(width: 360)
-        .frame(maxHeight: 700)
         .alert(
             "Claude Code authentication",
             isPresented: Binding(
@@ -206,21 +215,24 @@ struct MenuBarView: View {
                 .font(.system(size: 14, weight: .medium))
                 .foregroundColor(.secondary)
         }
-        .frame(height: 200)
     }
     
     private var notificationsListView: some View {
-        ScrollView {
-            LazyVStack(spacing: 8) {
-                ForEach(notificationManager.notifications) { notification in
-                    NotificationRowView(notification: notification) {
-                        notificationManager.markAsRead(notification)
-                    }
+        LazyVStack(spacing: 8) {
+            ForEach(notificationManager.notifications) { notification in
+                NotificationRowView(notification: notification) {
+                    notificationManager.markAsRead(notification)
                 }
             }
-            .padding()
         }
-        .frame(height: 200)
+        .padding()
+    }
+
+    private var focusSessionView: some View {
+        FocusSessionView(tracker: focusSessionTracker)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(Color(NSColor.controlBackgroundColor))
     }
     
     private var footerView: some View {
@@ -277,6 +289,166 @@ struct MenuBarView: View {
             return "Next update in \(Int(ceil(Double(seconds) / 60)))m"
         }
         return "Next update in \(seconds)s"
+    }
+}
+
+struct FocusSessionView: View {
+    @ObservedObject var tracker: FocusSessionTracker
+    @AppStorage("focusSession.focusMinutes") private var focusInput = "25"
+    @AppStorage("focusSession.recoveryMinutes") private var recoveryInput = "5"
+
+    private var counts: [NotificationType: Int] { tracker.notificationCountsByType }
+
+    private var focusMinutes: Int? {
+        minutes(from: focusInput, in: FocusSessionTracker.focusMinuteRange)
+    }
+
+    private var recoveryMinutes: Int? {
+        minutes(from: recoveryInput, in: FocusSessionTracker.recoveryMinuteRange)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label("Focus Session", systemImage: "timer")
+                    .font(.system(size: 12, weight: .semibold))
+                Spacer()
+                if let plan = tracker.session?.plan, showsPlannedDurations {
+                    Text("\(plan.focusMinutes)m focus · \(plan.recoveryMinutes)m recovery")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            switch tracker.status {
+            case let .running(phase, deadline):
+                HStack {
+                    Text(phase.rawValue).fontWeight(.medium)
+                    let now = Date.now
+                    Text(timerInterval: now...max(now, deadline), countsDown: true)
+                        .monospacedDigit()
+                        .fixedSize()
+                    Spacer()
+                    Button("End \(phase.rawValue)") { tracker.end() }
+                    Button("Pause") { tracker.pause() }
+                        .buttonStyle(.borderedProminent)
+                }
+            case let .paused(phase, remaining):
+                HStack {
+                    Text("\(phase.rawValue) paused").fontWeight(.medium)
+                    Text(Duration.seconds(remaining.rounded(.up)).formatted(.time(
+                        pattern: remaining > 3_599 ? .hourMinuteSecond : .minuteSecond
+                    )))
+                    .monospacedDigit()
+                    Spacer()
+                    Button("End \(phase.rawValue)") { tracker.end() }
+                    Button("Resume") { tracker.resume() }
+                        .buttonStyle(.borderedProminent)
+                }
+            case .recoveryReady:
+                HStack {
+                    Text("Focus complete").fontWeight(.medium)
+                    Spacer()
+                    Button("Skip") { tracker.end() }
+                        .help("Skip recovery")
+                    Button("Start Recovery") { tracker.startRecovery() }
+                        .buttonStyle(.borderedProminent)
+                }
+            case .completed:
+                Label("Recovery complete", systemImage: "checkmark.circle")
+                    .foregroundStyle(.secondary)
+                durationControls
+            case let .stopped(reason):
+                Text(reason.rawValue).foregroundStyle(.secondary)
+                durationControls
+            case nil where tracker.isActive:
+                HStack {
+                    Text("Focus in progress")
+                    Spacer()
+                    Button("End Focus") { tracker.end() }
+                }
+            case nil:
+                durationControls
+            }
+
+            if tracker.session != nil { interruptionSummary }
+        }
+        .font(.system(size: 11))
+        .controlSize(.small)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onAppear { tracker.reconcile() }
+    }
+
+    private var showsPlannedDurations: Bool {
+        switch tracker.status {
+        case .running, .paused, .recoveryReady: return true
+        case .stopped, .completed, nil: return false
+        }
+    }
+
+    private var durationControls: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                durationField("Focus", input: $focusInput, range: FocusSessionTracker.focusMinuteRange)
+                durationField("Recovery", input: $recoveryInput, range: FocusSessionTracker.recoveryMinuteRange)
+                Spacer(minLength: 0)
+                Button("Start Focus") {
+                    guard let focusMinutes, let recoveryMinutes else { return }
+                    tracker.startTimed(focusMinutes: focusMinutes, recoveryMinutes: recoveryMinutes)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(focusMinutes == nil || recoveryMinutes == nil)
+            }
+            if focusMinutes == nil || recoveryMinutes == nil {
+                Text("Enter 1–180 minutes for focus and 1–60 minutes for recovery.")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func durationField(_ title: String, input: Binding<String>, range: ClosedRange<Int>) -> some View {
+        HStack(spacing: 4) {
+            Text(title).foregroundStyle(.secondary)
+            TextField(title, text: input)
+                .labelsHidden()
+                .monospacedDigit()
+                .multilineTextAlignment(.trailing)
+                .frame(width: 32)
+                .accessibilityLabel("\(title) minutes")
+            Text("min").foregroundStyle(.secondary)
+        }
+        .help("\(title) duration, \(range.lowerBound) to \(range.upperBound) minutes")
+    }
+
+    private func minutes(from input: String, in range: ClosedRange<Int>) -> Int? {
+        guard let value = Int(input.trimmingCharacters(in: .whitespaces)), range.contains(value) else { return nil }
+        return value
+    }
+
+    private var interruptionSummary: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text("Focus interruptions").fontWeight(.medium)
+                Text("\(tracker.manualInterruptionCount()) manual")
+                    .monospacedDigit()
+                Spacer()
+                if tracker.canMarkInterruption {
+                    Button("Mark interruption") { tracker.markInterruption() }
+                        .buttonStyle(.link)
+                }
+            }
+            if counts.isEmpty {
+                Text("No notifications during focus")
+            } else {
+                Text(counts.keys.sorted(by: { $0.rawValue < $1.rawValue })
+                    .map { "\($0.rawValue) \(counts[$0, default: 0])" }
+                    .joined(separator: " · "))
+                    .monospacedDigit()
+            }
+        }
+        .font(.system(size: 10))
+        .foregroundStyle(.secondary)
     }
 }
 
