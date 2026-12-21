@@ -10,6 +10,12 @@ struct MenuBarView: View {
     @State private var isSettingsHovered = false
     @State private var isQuitHovered = false
     @State private var authLaunchError: String?
+
+    private var availableMenuHeight: CGFloat {
+        NSScreen.main?.visibleFrame.height
+            ?? NSScreen.screens.first?.visibleFrame.height
+            ?? .infinity
+    }
     
     var body: some View {
         VStack(spacing: 0) {
@@ -17,7 +23,7 @@ struct MenuBarView: View {
             
             Divider()
 
-            ScrollView {
+            MenuPopoverScrollView(maxHeight: availableMenuHeight) {
                 VStack(spacing: 0) {
                     if !usageManager.enabledProviders.isEmpty {
                         usageSummaryView
@@ -39,13 +45,13 @@ struct MenuBarView: View {
                     }
                 }
             }
-            .frame(maxHeight: .infinity)
             
             Divider()
             
             footerView
         }
         .frame(width: 360)
+        .frame(maxHeight: availableMenuHeight)
         .alert(
             "Claude Code authentication",
             isPresented: Binding(
@@ -449,6 +455,19 @@ struct FocusSessionView: View {
         }
         .font(.system(size: 10))
         .foregroundStyle(.secondary)
+    }
+}
+
+struct MenuPopoverScrollView<Content: View>: View {
+    let maxHeight: CGFloat
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        ScrollView {
+            content()
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxHeight: maxHeight)
     }
 }
 
