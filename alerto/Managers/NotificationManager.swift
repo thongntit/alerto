@@ -73,6 +73,13 @@ class NotificationManager: ObservableObject {
             return
         }
 
+        // This callback is queued on DispatchQueue.main in handleNotification.
+        // Keep it after deduplication so the session stores accepted event
+        // metadata once, without copying message or raw hook contents.
+        MainActor.assumeIsolated {
+            FocusSessionTracker.shared.recordNotification(type: notification.type, at: notification.timestamp)
+        }
+
         if silenceHoursSchedule.isActive() {
             AppLogger.shared.info("Silence hours active; notification saved to history", category: .display)
             appendToHistory(notification)
