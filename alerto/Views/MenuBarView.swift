@@ -224,14 +224,17 @@ struct MenuBarView: View {
     }
     
     private var notificationsListView: some View {
-        LazyVStack(spacing: 8) {
-            ForEach(notificationManager.notifications) { notification in
-                NotificationRowView(notification: notification) {
-                    notificationManager.markAsRead(notification)
+        ScrollView {
+            LazyVStack(spacing: 8) {
+                ForEach(notificationManager.notifications) { notification in
+                    NotificationRowView(notification: notification) {
+                        notificationManager.markAsRead(notification)
+                    }
                 }
             }
+            .padding()
         }
-        .padding()
+        .frame(height: MenuPopoverLayout.notificationHistoryMaxHeight)
     }
 
     private var focusSessionView: some View {
@@ -469,6 +472,10 @@ struct MenuPopoverScrollView<Content: View>: View {
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxHeight: maxHeight)
     }
+}
+
+enum MenuPopoverLayout {
+    static let notificationHistoryMaxHeight: CGFloat = 200
 }
 
 private struct ProviderUsageUnavailableCard: View {
